@@ -307,7 +307,16 @@ function markIcon(id){const m=mark(id);return m==='tri'?'△':m==='cir'?'○':m=
 
 /* ---------- TTS ---------- */
 let voice=null;
-function pickVoice(){const vs=speechSynthesis.getVoices();voice=vs.find(v=>v.lang==='en-US')||vs.find(v=>/^en/.test(v.lang))||null}
+/* 选发音人时避开 Mac 自带的特效嗓音（Fred、Albert、Bahh…听起来像机器人），优先常见的自然发音 */
+const NOVELTY=/^(Fred|Albert|Bahh|Bells|Boing|Bubbles|Cellos|Deranged|Good News|Bad News|Grandma|Grandpa|Hysterical|Jester|Junior|Kathy|Organ|Ralph|Rocko|Sandy|Shelley|Superstar|Trinoids|Whisper|Wobble|Zarvox|Flo|Eddy|Reed)$/;
+const GOOD_VOICES=['Samantha','Ava','Allison','Susan','Google US English','Alex','Evan','Nathan','Tom','Zoe','Microsoft Aria','Microsoft Jenny','Aria','Jenny','Microsoft Zira','Microsoft Guy','Zira','David','Google UK English Female','Serena','Kate','Daniel','Karen','Moira','Tessa'];
+function englishVoices(){return speechSynthesis.getVoices().filter(v=>/^en([-_]|$)/i.test(v.lang)).filter(v=>!NOVELTY.test(v.name.replace(/\s*\(.*\)$/,'').trim()))}
+function voiceScore(v){
+  const base=v.name.replace(/\s*\(.*\)$/,'').trim().toLowerCase(),full=v.name.toLowerCase();
+  let i=GOOD_VOICES.findIndex(n=>n.toLowerCase()===base||n.toLowerCase()===full);if(i<0)i=GOOD_VOICES.length;
+  return i+(/Enhanced|Premium|Neural|Natural/i.test(v.name)?-3:0)+(v.lang==='en-US'?0:5)+(v.localService?0:3);   // 本机发音优先于网络发音（离线也能读）
+}
+function pickVoice(){const vs=englishVoices();if(!vs.length){voice=null;return}vs.sort((a,b)=>voiceScore(a)-voiceScore(b));voice=vs[0]}
 if('speechSynthesis' in window){speechSynthesis.onvoiceschanged=pickVoice;pickVoice();setTimeout(pickVoice,300);setTimeout(pickVoice,1200)}
 const IS_IOS=/iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
 function speak(t){if(!('speechSynthesis' in window))return;const u=new SpeechSynthesisUtterance(t);if(voice)u.voice=voice;u.lang=(voice&&voice.lang)||'en-US';u.rate=.88;u.pitch=1;try{speechSynthesis.cancel()}catch(e){}

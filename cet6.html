@@ -206,6 +206,9 @@ main .row:hover .arr{color:var(--acc);transform:translateX(2px)}
 .plan tr.past{opacity:.45}
 .plan tr.exam td{color:var(--yel);border-top:1px solid rgba(255,200,56,.35)}
 .plan tr.exam td span{color:var(--yel);opacity:.7}
+.vrow{display:flex;align-items:center;gap:10px;padding:8px 0;font-size:15.5px}
+.vrow span{flex:1;min-width:0}
+.vrow select{max-width:56%;min-width:0;font-size:14px;padding:6px 4px}
 .lh-a{display:flex;gap:8px;flex-shrink:0}
 .lh-a .big{padding:9px 16px;font-size:14px}
 </style>
@@ -412,12 +415,78 @@ function hlChunk(ce,w,compound){
 function mark(id){return S.marks[id]||''}
 function markIcon(id){const m=mark(id);return m==='tri'?'△':m==='cir'?'○':m==='ok'?'✓':''}
 
-/* ---------- TTS ---------- */
+/* ---------- 发音 ----------
+   优先播放随站部署的录音（神经网络语音，各浏览器听起来一致）；取不到/还没加载好时退回浏览器自带朗读。
+   录音文件名 = 词组的哈希（与 gen_audio.py 同一算法），两版网站词组相同就共用一个文件。 */
+function hashCe(s){const f=t=>{let h=0x811c9dc5;for(const ch of t){h^=ch.codePointAt(0);h=Math.imul(h,16777619)>>>0}return h};
+  const a=f(s),b=f(Array.from(s).reverse().join(''));return('00000000'+a.toString(16)).slice(-8)+('00000000'+b.toString(16)).slice(-8)}
+const AUDIO_DIRS=['audio/','https://kshhc17.github.io/toefl/audio/'];   // 先找页面旁边的 audio 目录（桌面本地文件），再找线上
+const APool={};                                                            // 哈希 -> <audio>
+function audioEl(c){
+  const h=hashCe(c.ce);let a=APool[h];
+  if(!a){
+    a=new Audio();a.preload='auto';a.setAttribute('playsinline','');a._try=0;a._state='loading';a._want=false;
+    a.onerror=()=>{                      // 这一处取不到就换下一处；都取不到就记为"没有录音"，想放的改成浏览器朗读
+      if(a._try+1>=AUDIO_DIRS.length){a._state='bad';if(a._want){a._want=false;speak(c.ce)}}
+      else{a._try++;a.src=AUDIO_DIRS[a._try]+h+'.mp3';a.load()}
+    };
+    a.addEventListener('canplay',()=>{if(a._state!=='bad')a._state='ok';if(a._want&&!a._busy){a._want=false;startPlay(a,c)}});   // 还没有播放请求在途才需要补一次
+    APool[h]=a;a.src=AUDIO_DIRS[0]+h+'.mp3';a.load();
+  }
+  return a;
+}
+function preloadAudio(cards,n){          // 预取接下来若干张卡的发音（同一词组只取一次）
+  if(S.set.hq===false||typeof Audio==='undefined')return;
+  const seen=new Set();let k=0;
+  for(const x of cards){const c=x&&x.c||x;if(!c||!c.ce)continue;if(k>=n)break;if(seen.has(c.ce))continue;seen.add(c.ce);k++;audioEl(c)}
+}
+function stopAudio(){for(const h in APool){const a=APool[h];a._want=false;try{a.pause()}catch(e){}}try{speechSynthesis.cancel()}catch(e){}}
+function startPlay(a,c){                 // 录音还没加载完也没关系：浏览器会等加载完再放
+  const tok=a._tok=(a._tok||0)+1;a._want=true;a._busy=true;
+  const live=()=>a._tok===tok;           // 期间又发了新的播放请求的话，这次的结果就不用管了
+  const p=a.play();
+  if(p&&p.then){
+    p.then(()=>{if(live()){a._want=false;a._busy=false}});
+    p.catch(()=>{if(!live())return;a._busy=false;
+      if(!a._want||a._state==='loading')return;   // 已经换卡叫停了 / 还在换地址取录音，取到了会自动接着放
+      a._want=false;speak(c.ce)})                 // 浏览器不让自动播放、或没有录音：改用浏览器朗读
+  }
+}
+function playChunk(c){                   // 统一入口：有录音放录音；没有就退回浏览器朗读
+  if(S.set.hq!==false&&typeof Audio!=='undefined'){
+    const a=audioEl(c);
+    if(a._state!=='bad'){
+      try{a.pause();if(a._state==='ok')a.currentTime=0}catch(e){}
+      startPlay(a,c);                    // 必须在点击/触摸的处理函数里立刻调用，iPhone、Safari 才允许出声
+      return;
+    }
+  }
+  speak(c.ce);
+}
+function autoPlay(){                     // 初识卡（答案直接可见）一出现就朗读；回忆卡揭示后再读
+  const x=Q&&Q.cards[Q.idx];if(!x||!S.set.tts)return;if(x.round===1)playChunk(x.c);
+}
+/* 浏览器自带朗读：选发音人时避开 Mac 自带的特效嗓音，优先常见的自然发音 */
 let voice=null;
-function pickVoice(){const vs=speechSynthesis.getVoices();voice=vs.find(v=>v.lang==='en-US')||vs.find(v=>/^en/.test(v.lang))||null}
+const NOVELTY=/^(Fred|Albert|Bahh|Bells|Boing|Bubbles|Cellos|Deranged|Good News|Bad News|Grandma|Grandpa|Hysterical|Jester|Junior|Kathy|Organ|Ralph|Rocko|Sandy|Shelley|Superstar|Trinoids|Whisper|Wobble|Zarvox|Flo|Eddy|Reed)$/;
+const GOOD_VOICES=['Samantha','Ava','Allison','Susan','Google US English','Alex','Evan','Nathan','Tom','Zoe','Microsoft Aria','Microsoft Jenny','Aria','Jenny','Microsoft Zira','Microsoft Guy','Zira','David','Google UK English Female','Serena','Kate','Daniel','Karen','Moira','Tessa'];
+function englishVoices(){if(!('speechSynthesis' in window))return[];
+  return speechSynthesis.getVoices().filter(v=>/^en([-_]|$)/i.test(v.lang)).filter(v=>!NOVELTY.test(v.name.replace(/\s*\(.*\)$/,'').trim()))}
+function voiceScore(v){
+  if(S.set.voice&&v.name===S.set.voice)return -100;
+  const base=v.name.replace(/\s*\(.*\)$/,'').trim().toLowerCase(),full=v.name.toLowerCase();
+  let i=GOOD_VOICES.findIndex(n=>n.toLowerCase()===base||n.toLowerCase()===full);if(i<0)i=GOOD_VOICES.length;
+  return i+(/Enhanced|Premium|Neural|Natural/i.test(v.name)?-3:0)+(v.lang==='en-US'?0:5)+(v.localService?0:3);   // 本机发音优先于网络发音（离线也能读）
+}
+function pickVoice(){const vs=englishVoices();if(!vs.length){voice=null;return}vs.sort((a,b)=>voiceScore(a)-voiceScore(b));voice=vs[0]}
+function voiceOptions(){
+  const vs=englishVoices().sort((a,b)=>voiceScore(a)-voiceScore(b)),cur=S.set.voice||(voice&&voice.name);
+  if(!vs.length)return `<option>${T('No system voices in this browser','此浏览器没有可选发音')}</option>`;
+  return vs.map(v=>`<option value="${esc(v.name)}"${v.name===cur?' selected':''}>${esc(v.name)}${v.lang!=='en-US'?' · '+esc(v.lang):''}${/Enhanced|Premium/i.test(v.name)?' ★':''}</option>`).join('');
+}
 if('speechSynthesis' in window){speechSynthesis.onvoiceschanged=pickVoice;pickVoice();setTimeout(pickVoice,300);setTimeout(pickVoice,1200)}
 const IS_IOS=/iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
-function speak(t){if(!('speechSynthesis' in window))return;const u=new SpeechSynthesisUtterance(t);if(voice)u.voice=voice;u.lang=(voice&&voice.lang)||'en-US';u.rate=.88;u.pitch=1;try{speechSynthesis.cancel()}catch(e){}
+function speak(t){if(!('speechSynthesis' in window))return;const u=new SpeechSynthesisUtterance(t);if(voice)u.voice=voice;u.lang=(voice&&voice.lang)||'en-US';u.rate=.95;u.pitch=1;try{speechSynthesis.cancel()}catch(e){}
 if(IS_IOS){try{speechSynthesis.speak(u)}catch(e){}}
 else{setTimeout(function(){try{speechSynthesis.speak(u)}catch(e){}},80)}}
 
@@ -487,6 +556,7 @@ function renderHome(){
       <div class="r"><span>${T('Lists Done','已学 List')}</span><b>${S.learned.length} / ${TOTAL_LISTS}</b></div>
       <div class="r"><span>${T('Weak phrases','不熟词块')}</span><b>${weak}</b></div>
     </div></div>`;
+  {let pre=[];for(const t of tasks)for(const L of t.lists)pre=pre.concat(BYLIST[L]||[]);if(ti>=last)pre=pre.concat(weakCards());preloadAudio(pre,40)}
   shell(`<header><h1>CET-6 Vocabulary</h1><span class="mode">${chip}</span></header><main>${stats}${main}</main>`);
   app.querySelectorAll('.sess').forEach(el=>el.onclick=()=>{const t=tasks.find(x=>x.k===el.dataset.k);if(t&&!t.done)startTask(t)});
 }
@@ -537,7 +607,7 @@ function startTask(t){
   else{cards=t.cards.map(c=>({c,pass:1,skim:false}));title=T('Weak phrases · final check','考前扫雷 · 不熟的词')}
   if(!cards.length){alert(T('Nothing to study here','这里没有要学的内容'));return}
   Q={key:t.k,kind:t.kind,lists:t.lists||[],cards,idx:0,title,ans:new Array(cards.length).fill(null),t0:Date.now()};
-  renderCard();
+  renderCard();preloadAudio(cards.slice(0,16),10);autoPlay();
 }
 function renderCard(){
   if(Q.idx>=Q.cards.length)return finishSession();
@@ -598,10 +668,10 @@ app.addEventListener('click',e=>{
   const t=e.target.closest('[data-a],[data-q]');if(!t||!Q)return;
   const a=t.dataset.a,q=t.dataset.q,card=Q.cards[Q.idx],c=card.c,pass=card.pass,skim=card.skim;
   const isFinal=!(card.round&&card.round<3);   // 交错模式：非最后一轮不记分
-  if(a==='quit'){Q=null;NAV='home';render();return}
-  if(a==='speakList'){speak(c.ce);return}
-  if(a==='reveal'){Q.ans[Q.idx]={};renderCard();if(S.set.tts)speak(c.ce);return}
-  if(a==='speak'){speak(c.ce);return}
+  if(a==='quit'){stopAudio();Q=null;NAV='home';render();return}
+  if(a==='speakList'){playChunk(c);return}
+  if(a==='reveal'){Q.ans[Q.idx]={};renderCard();if(S.set.tts)playChunk(c);return}
+  if(a==='speak'){playChunk(c);return}
   if(a==='mark'||a==='grade'){
     const seg=app.querySelector('#seg'),thumb=app.querySelector('#segThumb');
     const btns=seg?Array.from(seg.querySelectorAll('button')):[];
@@ -623,9 +693,9 @@ app.addEventListener('click',e=>{
     Q.ans[Q.idx]={ok};renderCard();
   }
 });
-function next(){Q.idx++;renderCard()}
+function next(){stopAudio();Q.idx++;autoPlay();renderCard();if(Q){preloadAudio(Q.cards.slice(Q.idx,Q.idx+14),8)}}   // 先触发朗读再画卡片：离上一次点击越近越稳
 function finishSession(){
-  const today=tstr(),secs=Math.round((Date.now()-Q.t0)/1000),q=Q;
+  stopAudio();const today=tstr(),secs=Math.round((Date.now()-Q.t0)/1000),q=Q;
   recordDone(q.kind,q.lists,today);
   const seen=new Map();for(const x of q.cards)if(['tri','cir'].includes(mark(x.c.i)))seen.set(x.c.i,x.c);
   const weak=[...seen.values()],mins=Math.floor(secs/60),sec=secs%60;
@@ -710,7 +780,7 @@ function viewCard(id){
   overlay(`<div class="card"><div class="meta"><span>List ${c.l} · p${c.page||'?'}</span><span>${markIcon(c.i)}</span></div>
   <div class="chunk">${hlChunk(c.ce,c.w,true)}</div>${c.cz?`<div class="zh">${esc(c.cz)}</div>`:''}${depth}
   <div class="btnrow"><button class="spk" id="ovSpk">Play</button><button class="big b-sec" id="ovClose">${T('Close','关闭')}</button></div></div>`);
-  document.getElementById('ovSpk').onclick=()=>speak(c.ce);
+  document.getElementById('ovSpk').onclick=()=>playChunk(c);
   document.getElementById('ovClose').onclick=closeOverlay;
 }
 function overlay(html){
@@ -750,8 +820,12 @@ function renderSet(){
   <label>${T('Start date','开始日期')}<input type="date" id="startDate" value="${S.sprint.start}"></label>
   <label>${T('Exam date','考试日期')}<input type="date" id="examDate" value="${S.sprint.exam}"></label>
   <p class="small" style="margin-top:6px">${T('New lists are spread evenly over the days before the exam; the last day is for review only. Miss a day and the rest re-balances automatically. Each list comes back the next day and again three days later.','新词在考试日前平均分摊，最后一个学习日只复习。哪天没学完，后面的日子会自动把欠的补上。每组学完的次日、第 3 天各复习一次。')}</p></div>
+  <div class="set"><h3>${T('Pronunciation','发音')}</h3>
+  <label>${T('Studio audio (natural voice)','录音发音（更自然）')}<span class="sw ${S.set.hq!==false?'on':''}" data-t="hq"></span></label>
+  <label>${T('Auto-play when a phrase appears','词组出现时自动发音')}<span class="sw ${S.set.tts?'on':''}" data-t="tts"></span></label>
+  <div class="vrow"><span>${T('Backup voice (browser)','备用发音（浏览器自带）')}</span><select id="voiceSel">${voiceOptions()}</select><button class="spk" id="voiceTry">${T('Try','试听')}</button></div>
+  <p class="small" style="margin-top:6px">${T('Studio audio is pre-recorded, so it sounds the same in every browser. Each phrase needs internet the first time it is played; if it cannot load, the backup voice is used.','录音发音是提前生成好的，各浏览器听起来一致。每个词组首次播放需要联网；取不到录音时用备用发音。')}</p></div>
   <div class="set"><h3>${T('Session','学习')}</h3>
-  <label>${T('Auto-pronounce on reveal','揭示后自动发音')}<span class="sw ${S.set.tts?'on':''}" data-t="tts"></span></label>
   <label>${T('Picture cues on cards','图片提示（看词想画面）')}<span class="sw ${S.set.pic!==false?'on':''}" data-t="pic"></span></label>
   <p class="small" style="margin-top:6px">${T('Picture cues show a scene for each chunk so the word links straight to an image, like learning your first language.','图片提示：每个词块配一幅场景图，建立“词—画面”直接反射，不经翻译。仅部分词条配图。')}</p></div>
   <div class="set"><h3>${T('Backup','数据备份')}</h3>
@@ -769,6 +843,8 @@ function renderSet(){
     });};
   bindSeg('#segLang',v=>{S.set.lang=v});
   app.querySelectorAll('.sw').forEach(sw=>sw.onclick=()=>{S.set[sw.dataset.t]=!S.set[sw.dataset.t];save();render()});
+  const vsel=app.querySelector('#voiceSel');if(vsel)vsel.onchange=e=>{S.set.voice=e.target.value||null;pickVoice();save()};
+  const vtry=app.querySelector('#voiceTry');if(vtry)vtry.onclick=()=>speak(T('This is the backup voice.','这是备用发音。'));
   const setDate=(id,field)=>{app.querySelector(id).onchange=e=>{if(!e.target.value)return;
     if(daysBetween(S.sprint.start,S.sprint.exam)<1){alert(T('The exam date must be after the start date.','考试日期必须晚于开始日期。'));render();return}
     S.sprint[field]=e.target.value;save();render()}};
